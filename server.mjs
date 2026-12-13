@@ -19,8 +19,10 @@ import { ENDPOINTS, installVersion, listInstalled } from './lib/installer.mjs';
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const INSTANCE = path.resolve(process.env.MCWASM_INSTANCE || path.join(ROOT, 'instance'));
 const GAME_ROOT = path.join(INSTANCE, 'minecraft');
+const EAGLER_DIR = path.join(INSTANCE, 'eaglercraft'); // the user's own EaglercraftX build, never bundled
 const PORT = Number(process.env.PORT || 8080);
 fs.mkdirSync(GAME_ROOT, { recursive: true });
+fs.mkdirSync(EAGLER_DIR, { recursive: true });
 
 const MIME = {
 	'.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8',
@@ -177,6 +179,47 @@ async function handleAuth(req, res, route) {
 	sendJson(res, 404, { error: 'unknown auth route' });
 }
 
+// ---------- EaglercraftX (bring your own build) ----------
+const EAGLER_FILE = path.join(EAGLER_DIR, 'client.html');
+function eaglerStatus() {
+	try {
+		const st = fs.statSync(EAGLER_FILE);
+		return { installed: true, size: st.size, importedAt: st.mtimeMs, name: readJson(path.join(EAGLER_DIR, 'meta.json'), {}).name || 'client.html' };
+	} catch {
+		return { installed: false };
+	}
+}
+async function handleEagler(req, res, route) {
+	if (route === '/eagler/status') return sendJson(res, 200, eaglerStatus());
+	if (route === '/eagler/remove' && req.method === 'POST') {
+		fs.rmSync(EAGLER_FILE, { force: true });
+		return sendJson(res, 200, eaglerStatus());
+	}
+	if (route === '/eagler/import' && req.method === 'POST') {
+		const tmp = `${EAGLER_FILE}.part`;
+		const out = fs.createWriteStream(tmp);
+		let size = 0, head = '';
+		try {
+			for await (const chunk of req) {
+				size += chunk.length;
+				if (size > 400 * 1024 * 1024) throw new Error('File is larger than 400 MB');
+				if (head.length < 4096) head += chunk.toString('utf8', 0, Math.min(chunk.length, 4096));
+				if (!out.write(chunk)) await new Promise((r) => out.once('drain', r));
+			}
+			await new Promise((r, j) => out.end((e) => (e ? j(e) : r())));
+			if (!/<html|<!doctype html/i.test(head)) throw new Error('That is not an HTML file. Import the single-file offline build (EaglercraftX_1.8_Offline_*.html).');
+			fs.renameSync(tmp, EAGLER_FILE);
+			writeJson(path.join(EAGLER_DIR, 'meta.json'), { name: decodeURIComponent(req.headers['x-file-name'] || 'client.html') }, 0o644);
+			return sendJson(res, 200, eaglerStatus());
+		} catch (e) {
+			out.destroy();
+			fs.rmSync(tmp, { force: true });
+			return sendJson(res, 400, { error: e.message });
+		}
+	}
+	if (route.startsWith('/eagler/')) return serveFrom(EAGLER_DIR, route.slice('/eagler/'.length), req, res);
+}
+
 // ---------- launcher ----------
 let job = { state: 'idle' };
 
@@ -224,6 +267,7 @@ http
 		try {
 			if (route.startsWith('/auth/')) return await handleAuth(req, res, route);
 			if (route.startsWith('/launcher/') || route === '/user-list/versions') return await handleLauncher(req, res, route);
+			if (route.startsWith('/eagler/')) return await handleEagler(req, res, route);
 			if (route === '/user-list/status') return sendJson(res, 200, { name: 'app storage', native: false });
 			if (route.startsWith('/user/')) return serveFrom(GAME_ROOT, route.slice('/user/'.length), req, res);
 			if (route.startsWith('/instance/')) return sendJson(res, 403, { error: 'forbidden' }); // never serve tokens

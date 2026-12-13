@@ -4,6 +4,7 @@ import { authStatus, getAccount, signIn, signOut, setClientId, refresh } from '.
 import { backendAvailable, getManifest, install, tierFor, TIER_LABEL } from './api.js';
 import { runGame, UserError } from './launch.js';
 import { setupTouch, sendKey } from './input.js';
+import { eaglerStatus, removeEagler, pickEagler, uploadEagler } from './eagler.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -34,7 +35,9 @@ const state = {
 	importedName: null, // set when using an imported .minecraft
 	selected: store.get('version', '1.2.5'),
 	filter: 'release',
-	busy: false
+	busy: false,
+	engine: store.get('engine', 'java'), // 'java' (CheerpJ, unmodified client) | 'eagler' (user-built EaglercraftX)
+	eagler: { installed: false }
 };
 
 // ---------- console capture (Java output from CheerpJ lands here too) ----------
@@ -80,7 +83,9 @@ function closeSheets() {
 }
 document.addEventListener('click', (e) => {
 	const opener = e.target.closest('[data-sheet]');
-	if (opener) { e.preventDefault(); openSheet(opener.dataset.sheet); }
+	if (!opener) return;
+	e.preventDefault();
+	openSheet(opener.id === 'version-card' && state.engine === 'eagler' ? 'settings' : opener.dataset.sheet);
 });
 $('scrim').onclick = closeSheets;
 document.querySelectorAll('.grab').forEach((g) => (g.onclick = closeSheets));
@@ -118,7 +123,31 @@ function renderTop() {
 	$('chip-avatar').textContent = online ? a.name[0].toUpperCase() : settings.offlineAck ? (settings.offlineName[0] || 'P').toUpperCase() : '?';
 }
 
+function renderEngine() {
+	document.querySelectorAll('#engine button').forEach((b) => b.classList.toggle('on', b.dataset.e === state.engine));
+}
+document.querySelectorAll('#engine button').forEach((b) => (b.onclick = () => { state.engine = b.dataset.e; store.set('engine', state.engine); renderAll(); }));
+
+function renderEaglerHero() {
+	const e = state.eagler;
+	document.querySelector('.vc-label').textContent = 'EaglercraftX';
+	$('vc-id').textContent = '1.8.8';
+	$('vc-meta').textContent = e.installed ? `your build · ${(e.size / 1048576).toFixed(1)} MB` : 'not imported';
+	const badge = $('vc-badge');
+	badge.textContent = e.installed ? 'Ready' : 'Import';
+	badge.className = `badge ${e.installed ? '' : 'try'}`;
+	const play = $('play');
+	play.classList.toggle('busy', state.busy);
+	play.disabled = state.busy;
+	$('play-label').textContent = e.installed ? 'Play' : 'Import build';
+	const st = $('status');
+	st.classList.remove('warn');
+	st.textContent = e.unavailable ? 'EaglercraftX needs the launcher app or local server.' : e.installed ? `Runs your own build · ${who()}` : 'Compile it from your own 1.8.8 files, then import it (Settings).';
+}
+
 function renderHero() {
+	renderEngine();
+	if (state.engine === 'eagler') return renderEaglerHero();
 	const id = state.selected;
 	const e = manifestEntry(id);
 	const tier = tierOf(id);
@@ -214,6 +243,9 @@ function renderSettings() {
 	$('legacy-direct').checked = settings.legacyDirect;
 	$('main-override').value = settings.mainOverride;
 	$('client-msg').textContent = state.auth.clientIdSet ? 'Saved ✓' : '';
+	const e = state.eagler;
+	$('eagler-where').textContent = e.unavailable ? 'Needs the launcher app or local server' : e.installed ? `${e.name} · ${(e.size / 1048576).toFixed(1)} MB` : 'Not imported';
+	$('eagler-remove').hidden = !e.installed;
 }
 const renderAll = () => { renderTop(); renderHero(); };
 
@@ -261,6 +293,26 @@ $('client-save').onclick = async () => {
 	renderSettings();
 	toast(state.auth.available ? 'Sign-in enabled. Open Account to sign in.' : 'Client ID cleared.');
 };
+
+$('eagler-import').onclick = () => pickEagler($('eagler-file'));
+$('eagler-file').onchange = async (ev) => {
+	const f = ev.target.files[0];
+	ev.target.value = '';
+	if (!f) return;
+	toast(`Importing ${f.name}…`);
+	try { onEaglerImported(await uploadEagler(f)); } catch (e) { toast(e.message, 7000); log(`EaglercraftX import: ${e.message}`, true); }
+};
+window.__nativeEaglerImported = (res) => (res.error ? (toast(res.error, 7000), log(`EaglercraftX import: ${res.error}`, true)) : onEaglerImported(res));
+function onEaglerImported(st) {
+	state.eagler = st;
+	state.engine = 'eagler';
+	store.set('engine', 'eagler');
+	log(`EaglercraftX build imported: ${st.name} (${(st.size / 1048576).toFixed(1)} MB)`);
+	toast('EaglercraftX build imported');
+	renderSettings();
+	renderAll();
+}
+$('eagler-remove').onclick = async () => { state.eagler = await removeEagler(); renderSettings(); renderAll(); };
 
 $('import').onclick = async () => {
 	if (isNativeApp) return nativePickFolder(); // Swift shows the Files picker, then calls __nativeFolderPicked
@@ -323,8 +375,35 @@ async function credentials() {
 	throw new UserError('Sign in, or confirm ownership under Offline singleplayer, to play.');
 }
 
+async function playEagler() {
+	if (!state.eagler.installed) {
+		openSheet('settings');
+		throw new UserError('Import your EaglercraftX build first (Settings › EaglercraftX 1.8 build).');
+	}
+	if (!(state.account.ownsJava || settings.offlineAck)) {
+		openSheet('account');
+		throw new UserError('Sign in, or confirm you own Java Edition under Offline singleplayer, to play.');
+	}
+	closeSheets();
+	document.body.classList.add('in-game');
+	$('launcher').hidden = true;
+	$('game').hidden = false;
+	$('game').classList.add('eagler');
+	$('boot').hidden = false;
+	$('boot-text').textContent = 'Loading EaglercraftX…';
+	gameStarted = true;
+	const frame = $('eagler-frame');
+	frame.hidden = false;
+	frame.onload = () => { $('boot').hidden = true; frame.focus(); log('EaglercraftX loaded.'); };
+	frame.src = `/eagler/client.html?t=${state.eagler.importedAt || 0}`;
+}
+
 $('play').onclick = async () => {
 	if (state.busy) return;
+	if (state.engine === 'eagler') {
+		try { await playEagler(); } catch (e) { toast(e.message, 7000); if (!(e instanceof UserError)) log(e.stack || e.message, true); }
+		return;
+	}
 	const id = state.selected;
 	if (tierOf(id) === 'no' && !settings.force) {
 		return toast(`${id} can't run in the browser yet (it needs LWJGL 3 / OpenGL 3). Pick a version marked "Best bet".`, 7000);
@@ -420,6 +499,7 @@ $('log-clear').onclick = () => logEl.replaceChildren();
 		state.source = new ServerSource(state.importedName || 'App storage');
 		await refreshAccount();
 		await refreshInstalled();
+		state.eagler = await eaglerStatus();
 		renderAll();
 		try {
 			state.manifest = await getManifest();
@@ -428,6 +508,7 @@ $('log-clear').onclick = () => logEl.replaceChildren();
 			log(`Version list unavailable: ${e.message}`, true);
 		}
 	} else {
+		state.eagler = { installed: false, unavailable: true };
 		log('No launcher backend (static hosting): import a .minecraft folder to play.');
 	}
 	renderAll();

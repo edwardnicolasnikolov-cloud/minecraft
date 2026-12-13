@@ -51,6 +51,19 @@ Old clients (≤1.5.2) used Mojang's legacy session servers, which are gone. Onl
 
 ---
 
+## 1b. Second engine: EaglercraftX 1.8 (your own build)
+
+The launcher can also play **EaglercraftX 1.8**, which is Minecraft 1.8.8 compiled to JavaScript/WASM with TeaVM. It is much faster than the CheerpJ engine and has built-in touch controls. It is not the unmodified client, though: it is Mojang's 1.8.8 code, decompiled, patched and recompiled. The official EaglercraftX source holds only patch files and build tools; the playable `.html` builds that circulate contain Mojang's code and get DMCA'd.
+
+So mc-wasm **never downloads, bundles or hosts an Eaglercraft client**. You make the build yourself, once, from your own files:
+
+1. Install and run release 1.8.8 in the official launcher.
+2. On a PC with Java 17, get the official EaglercraftX 1.8 **source** and run its client build script with your `versions/1.8.8/1.8.8.jar` (it also needs MCP 9.18).
+3. Run its offline-download script to get `EaglercraftX_1.8_Offline_en_US.html`.
+4. In the launcher, open Settings, choose **EaglercraftX 1.8 build**, then **Import build**. On iOS the file is copied into the app's storage (`Documents/eaglercraft/`).
+
+Playing it goes through the same ownership gate as the Java engine (verified Microsoft account, or the offline acknowledgement). Keep the build to yourself and don't commit it to this repo. Multiplayer on Eagler servers that don't link to a Microsoft account skips Mojang authentication.
+
 ## 2. Architecture
 
 ```

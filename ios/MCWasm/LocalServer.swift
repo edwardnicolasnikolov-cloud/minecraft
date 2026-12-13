@@ -20,6 +20,8 @@ final class LocalServer {
 	let installer = Installer()
 	/// Launcher-managed game folder (Documents/minecraft, also visible in the Files app).
 	let managedRoot: URL
+	/// The user's own EaglercraftX build (imported, never bundled): Documents/eaglercraft/client.html
+	let eaglerRoot: URL
 	/// Called (on the server queue) when the launcher switches back from an imported folder.
 	var onUseManaged: (() -> Void)?
 
@@ -28,6 +30,18 @@ final class LocalServer {
 		let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
 		managedRoot = docs.appendingPathComponent("minecraft", isDirectory: true).standardizedFileURL
 		try? FileManager.default.createDirectory(at: managedRoot, withIntermediateDirectories: true)
+		eaglerRoot = docs.appendingPathComponent("eaglercraft", isDirectory: true).standardizedFileURL
+		try? FileManager.default.createDirectory(at: eaglerRoot, withIntermediateDirectories: true)
+	}
+
+	var eaglerFile: URL { eaglerRoot.appendingPathComponent("client.html") }
+
+	func eaglerStatus() -> [String: Any] {
+		guard let attrs = try? FileManager.default.attributesOfItem(atPath: eaglerFile.path),
+		      let size = attrs[.size] as? NSNumber else { return ["installed": false] }
+		let name = UserDefaults.standard.string(forKey: "mcwasm.eaglerName") ?? "client.html"
+		let date = (attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+		return ["installed": true, "size": size.int64Value, "importedAt": date * 1000, "name": name]
 	}
 
 	/// The imported folder if one is picked, otherwise the launcher's own game folder.
@@ -135,6 +149,19 @@ final class LocalServer {
 			reply(.json(["ok": true]))
 			return
 		default: break
+		}
+		if path == "/eagler/status" {
+			reply(.json(eaglerStatus()))
+			return
+		}
+		if path == "/eagler/remove" && req.method == "POST" {
+			try? FileManager.default.removeItem(at: eaglerFile)
+			reply(.json(eaglerStatus()))
+			return
+		}
+		if path.hasPrefix("/eagler/") {
+			reply(serveFile(root: eaglerRoot, relative: String(path.dropFirst("/eagler/".count)), rangeHeader: req.headers["range"]))
+			return
 		}
 		if path.hasPrefix("/user/") {
 			reply(serveFile(root: activeRoot, relative: String(path.dropFirst("/user/".count)), rangeHeader: req.headers["range"]))

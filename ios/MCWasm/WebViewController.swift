@@ -8,6 +8,8 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKUIDel
 	private let server: LocalServer
 	private var webView: WKWebView!
 	private var scopedFolder: URL?
+	private enum PickerPurpose { case gameFolder, eaglerBuild }
+	private var pickerPurpose = PickerPurpose.gameFolder
 	private static let bookmarkKey = "mcwasm.folderBookmark"
 
 	init(server: LocalServer) {
@@ -67,12 +69,52 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKUIDel
 		guard let body = message.body as? [String: Any], let cmd = body["cmd"] as? String else { return }
 		switch cmd {
 		case "pickFolder": presentFolderPicker()
+		case "pickEagler": presentEaglerPicker()
 		case "reload": webView.reload()
 		default: break
 		}
 	}
 
+	private func presentEaglerPicker() {
+		// asCopy: iOS hands us a private copy of the file, so no security-scoped access is needed.
+		let picker = UIDocumentPickerViewController(forOpeningContentTypes: [UTType.html], asCopy: true)
+		picker.delegate = self
+		picker.allowsMultipleSelection = false
+		pickerPurpose = .eaglerBuild
+		present(picker, animated: true)
+	}
+
+	private func importEagler(from url: URL) {
+		let dest = server.eaglerFile
+		let result: [String: Any]
+		do {
+			let fm = FileManager.default
+			try fm.createDirectory(at: server.eaglerRoot, withIntermediateDirectories: true)
+			let tmp = dest.appendingPathExtension("part")
+			try? fm.removeItem(at: tmp)
+			try fm.copyItem(at: url, to: tmp)
+			var head = ""
+			if let fh = try? FileHandle(forReadingFrom: tmp) {
+				head = String(decoding: (try? fh.read(upToCount: 4096)) ?? Data(), as: UTF8.self)
+				try? fh.close()
+			}
+			guard head.range(of: "<html", options: .caseInsensitive) != nil || head.range(of: "<!doctype html", options: .caseInsensitive) != nil else {
+				try? fm.removeItem(at: tmp)
+				throw InstallError("That is not an HTML file. Import the single-file offline build (EaglercraftX_1.8_Offline_*.html).")
+			}
+			try? fm.removeItem(at: dest)
+			try fm.moveItem(at: tmp, to: dest)
+			UserDefaults.standard.set(url.lastPathComponent, forKey: "mcwasm.eaglerName")
+			result = server.eaglerStatus()
+		} catch {
+			result = ["error": error.localizedDescription]
+		}
+		let json = (try? String(data: JSONSerialization.data(withJSONObject: [result]), encoding: .utf8)) ?? "[{}]"
+		webView.evaluateJavaScript("window.__nativeEaglerImported && window.__nativeEaglerImported(...\(json))", completionHandler: nil)
+	}
+
 	private func presentFolderPicker() {
+		pickerPurpose = .gameFolder
 		let picker = UIDocumentPickerViewController(forOpeningContentTypes: [UTType.folder])
 		picker.delegate = self
 		picker.allowsMultipleSelection = false
@@ -81,6 +123,7 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKUIDel
 
 	func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
 		guard let url = urls.first else { return }
+		if pickerPurpose == .eaglerBuild { return importEagler(from: url) }
 		useFolder(url)
 		if let bookmark = try? url.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil) {
 			UserDefaults.standard.set(bookmark, forKey: Self.bookmarkKey)

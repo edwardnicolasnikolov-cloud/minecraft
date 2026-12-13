@@ -7,3 +7,4 @@ ios/Payload/
 ios/*.xcodeproj/
 *.ipa
 instance/
+*.html.part

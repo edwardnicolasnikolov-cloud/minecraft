@@ -38,6 +38,9 @@
 
 				<div class="hero-body">
 					<p class="kicker">Minecraft: Java Edition</p>
+					<div class="seg engine" id="engine">
+						<button data-e="java" class="on">Java client · CheerpJ</button><button data-e="eagler">EaglercraftX 1.8</button>
+					</div>
 					<button id="version-card" class="version-card" data-sheet="versions">
 						<span class="vc-label">Version</span>
 						<span class="vc-id" id="vc-id">1.2.5</span>
@@ -115,6 +118,22 @@
 			<input id="picker-fallback" type="file" webkitdirectory hidden />
 			<label class="check"><input type="checkbox" id="skip-sounds" checked /> Skip sound files (no audio in the browser yet)</label>
 
+			<h3>EaglercraftX 1.8 build</h3>
+			<p class="hint" id="eagler-where">Not imported</p>
+			<div class="row"><button class="btn" id="eagler-import">Import build (.html)…</button><button class="btn ghost" id="eagler-remove" hidden>Remove</button></div>
+			<input id="eagler-file" type="file" accept=".html,text/html" hidden />
+			<details class="how">
+				<summary>How to make your build</summary>
+				<ol>
+					<li>In the official launcher, install and run release <b>1.8.8</b> once.</li>
+					<li>On a PC with Java 17, get the official EaglercraftX 1.8 <b>source</b> (patch files + build tools, no game code).</li>
+					<li>Run its client build script. It asks for your 1.8.8 jar from <code>.minecraft/versions/1.8.8/</code> and MCP 9.18.</li>
+					<li>Run its offline-download script to get <code>EaglercraftX_1.8_Offline_en_US.html</code>.</li>
+					<li>Copy that file to this device and tap <i>Import build</i>.</li>
+				</ol>
+				<p>Use a build you compiled from your own files, not a prebuilt download: those contain Mojang's code redistributed without permission.</p>
+			</details>
+
 			<h3>Controls</h3>
 			<div class="seg" id="touch-mode"><button data-v="auto" class="on">Auto</button><button data-v="on">Touch on</button><button data-v="off">Touch off</button></div>
 			<label class="field">Look sensitivity <input type="range" id="sens" min="0.5" max="4" step="0.1" value="1.6" /></label>
@@ -151,12 +170,13 @@
 		<!-- ================= GAME ================= -->
 		<div id="game" hidden>
 			<div id="display"></div>
+			<iframe id="eagler-frame" title="EaglercraftX" allow="fullscreen; autoplay; gamepad; clipboard-read; clipboard-write" hidden></iframe>
 			<div class="boot" id="boot"><div class="boot-card"><div class="spinner"></div><div id="boot-text">Starting Java…</div></div></div>
 			<div class="rotate" id="rotate">Turn your phone sideways</div>
 			<button class="gbtn" id="g-menu" aria-label="Menu">❚❚</button>
 			<div class="gmenu" id="gmenu" hidden>
-				<button id="gm-esc">Pause (Esc)</button>
-				<button id="gm-touch">Toggle touch controls</button>
+				<button id="gm-esc" class="java-only">Pause (Esc)</button>
+				<button id="gm-touch" class="java-only">Toggle touch controls</button>
 				<button id="gm-console">Console</button>
 				<button id="gm-quit">Quit to launcher</button>
 			</div>

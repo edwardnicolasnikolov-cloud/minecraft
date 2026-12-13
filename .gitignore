@@ -6,3 +6,4 @@ ios/build/
 ios/Payload/
 ios/*.xcodeproj/
 *.ipa
+instance/

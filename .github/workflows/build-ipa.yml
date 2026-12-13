@@ -11,7 +11,7 @@ on:
         default: ""
   push:
     branches: [main]
-    paths: ["ios/**", "js/**", "css/**", "index.html", "lwjgl/**", "scripts/**", ".github/workflows/build-ipa.yml"]
+    paths: ["ios/**", "js/**", "css/**", "index.html", "lwjgl/**", "lib/**", "scripts/**", "test/**", ".github/workflows/build-ipa.yml"]
 
 permissions:
   contents: write   # lets the workflow attach the .ipa to the "latest" release
@@ -26,8 +26,8 @@ jobs:
         with:
           node-version: 20
 
-      - name: Unit tests (version-JSON resolver)
-        run: node --test test/version.test.mjs
+      - name: Unit tests (resolver, installer, tiers)
+        run: node --test test/version.test.mjs test/installer.test.mjs
 
       - name: Build unsigned IPA
         env:

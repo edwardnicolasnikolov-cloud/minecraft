@@ -1,5 +1,7 @@
 # mc-wasm: the real Minecraft Java client in a browser
 
+**Launcher features:** Mojang's live version list (releases, snapshots, old alpha/beta) with a support badge per version · one-tap **Install & Play** that downloads from Mojang's official servers (SHA-1 verified, only for accounts with a verified Java Edition license) · Microsoft sign-in with a saved session and token refresh (Keychain on iOS) · Azure client ID settable in Settings, no rebuild · import an existing `.minecraft` instead · full-screen game view with **experimental touch controls** (stick = WASD, drag = look, buttons for jump/hit/use/sneak/inventory/hotbar; full-screen tap-to-click in menus) · console that captures Java output.
+
 mc-wasm is a launcher page that runs the **unmodified** `client.jar` from your own `.minecraft` folder inside **CheerpJ 5.0**, a WebAssembly JVM. It doesn't decompile, recompile, patch or redistribute the game, and it isn't a voxel clone. The game code that runs is Mojang's own bytecode, the same code the official launcher runs.
 
 > Status (2026-12-12): the launcher logic, file import, local server and auth proxy are built and unit/UI-tested. **The game itself has not been launched by this project yet.** The build environment could not reach the CheerpJ CDN or Mojang's servers. The runtime path it uses (CheerpJ 5.0 + LWJGL 2.9.3 Wasm + gl4es) is the one Leaning Technologies' Browsercraft uses to run unmodified 1.2.5 publicly. Step 1 of "Run it" below is the real test.
@@ -124,6 +126,8 @@ Limits on phones: no on-screen controls yet. Use a Bluetooth keyboard and mouse,
 | Launcher UI flow with a fake `.minecraft` (folder → versions → tier → ownership gate → launch handoff) | Driven in headless Chrome, no page errors |
 | `setup.mjs` downloads + sha1 checks | Ran, all 4 files verified |
 | Static server Range requests (CheerpJ reads `/app/` in byte ranges), path traversal | Checked with curl |
+| Launcher UI on a phone viewport (portrait + landscape): version browser + tiers, install gate → sign-in, offline gate, launch pipeline → exact CheerpJ init/classpath/args, touch input reaching the display as key/pointer/mouse events | Headless Chrome with a CheerpJ stub + mock Mojang list, no page errors |
+| Installer (version JSON, client, libraries, assets, sha1 failure → nothing marked installed) | Unit tests against a mock Mojang server shaped like the real 1.2.5 / 1.8.9 metadata |
 | iOS web-side contract (native folder picker message, `/user/`, `/user-list/` routes) | Driven in headless Chrome against a mock of the Swift routes, no page errors |
 | **iOS Swift code / .ipa** | **Not compiled here** (no macOS/Xcode in the build sandbox). The GitHub workflow is the first compile. Reviewed by hand. |
 | **CheerpJ boot + real game launch** | **Not run here** (CheerpJ CDN and Mojang blocked from the build sandbox) |

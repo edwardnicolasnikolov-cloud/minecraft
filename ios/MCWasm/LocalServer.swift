@@ -17,9 +17,25 @@ final class LocalServer {
 	private var _userRoot: URL?
 	private let webRoot: URL
 	let auth = MinecraftAuth()
+	let installer = Installer()
+	/// Launcher-managed game folder (Documents/minecraft, also visible in the Files app).
+	let managedRoot: URL
+	/// Called (on the server queue) when the launcher switches back from an imported folder.
+	var onUseManaged: (() -> Void)?
 
 	init(webRoot: URL) {
 		self.webRoot = webRoot.standardizedFileURL
+		let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+		managedRoot = docs.appendingPathComponent("minecraft", isDirectory: true).standardizedFileURL
+		try? FileManager.default.createDirectory(at: managedRoot, withIntermediateDirectories: true)
+	}
+
+	/// The imported folder if one is picked, otherwise the launcher's own game folder.
+	var activeRoot: URL { userRoot ?? managedRoot }
+
+	private func useManaged() {
+		userRoot = nil
+		onUseManaged?()
 	}
 
 	var userRoot: URL? {
@@ -102,18 +118,26 @@ final class LocalServer {
 			}
 			return
 		}
-		if path == "/user-list/status" {
-			let name: Any = userRoot.map { $0.lastPathComponent as Any } ?? NSNull()
-			reply(.json(["name": name, "native": true]))
+		if path.hasPrefix("/launcher/") {
+			Task { reply(await self.launcherRoute(req)) }
 			return
 		}
-		if path == "/user-list/versions" {
-			reply(.json(["versions": listVersions()]))
+		switch path {
+		case "/user-list/status":
+			let imported = userRoot != nil
+			reply(.json(["name": imported ? (userRoot?.lastPathComponent ?? "folder") : "App storage", "imported": imported, "native": true]))
 			return
+		case "/user-list/versions":
+			reply(.json(["versions": Installer.listInstalled(root: activeRoot), "root": userRoot != nil ? "imported" : "managed"]))
+			return
+		case "/user-list/use-managed":
+			useManaged()
+			reply(.json(["ok": true]))
+			return
+		default: break
 		}
 		if path.hasPrefix("/user/") {
-			guard let root = userRoot else { return reply(.text(409, "No folder picked")) }
-			reply(serveFile(root: root, relative: String(path.dropFirst("/user/".count)), rangeHeader: req.headers["range"]))
+			reply(serveFile(root: activeRoot, relative: String(path.dropFirst("/user/".count)), rangeHeader: req.headers["range"]))
 			return
 		}
 		var rel = String(path.dropFirst())
@@ -121,13 +145,33 @@ final class LocalServer {
 		reply(serveFile(root: webRoot, relative: rel, rangeHeader: req.headers["range"]))
 	}
 
-	private func listVersions() -> [String] {
-		guard let root = userRoot else { return [] }
-		let versionsDir = root.appendingPathComponent("versions", isDirectory: true)
-		let names = (try? FileManager.default.contentsOfDirectory(atPath: versionsDir.path)) ?? []
-		return names.filter { name in
-			FileManager.default.fileExists(atPath: versionsDir.appendingPathComponent("\(name)/\(name).json").path)
-		}.sorted()
+	private func launcherRoute(_ req: HTTPRequest) async -> HTTPResponse {
+		switch (req.path, req.method) {
+		case ("/launcher/account", _):
+			return .json(AccountStore.publicAccount())
+		case ("/launcher/installed", _):
+			return .json(["versions": Installer.listInstalled(root: activeRoot), "root": userRoot != nil ? "imported" : "managed"])
+		case ("/launcher/progress", _):
+			return .json(await installer.state)
+		case ("/launcher/manifest", _):
+			do {
+				return .json(try await installer.manifest())
+			} catch {
+				return .json(["error": "Could not reach Mojang: \(error.localizedDescription)"], status: 502)
+			}
+		case ("/launcher/install", "POST"):
+			// Downloading the game is only offered to an account with a verified Java Edition entitlement.
+			guard AccountStore.ownsJava else {
+				return .json(["error": "Sign in with a Microsoft account that owns Minecraft: Java Edition to download the game."], status: 403)
+			}
+			let body = ((try? JSONSerialization.jsonObject(with: req.body)) as? [String: Any]) ?? [:]
+			guard let id = body["id"] as? String else { return .json(["error": "missing id"], status: 400) }
+			useManaged()
+			let result = await installer.start(id: id, root: managedRoot, skipSounds: body["skipSounds"] as? Bool ?? true)
+			return .json(result, status: result["error"] == nil ? 200 : 409)
+		default:
+			return .json(["error": "unknown launcher route"], status: 404)
+		}
 	}
 
 	private func serveFile(root: URL, relative: String, rangeHeader: String?) -> HTTPResponse {
@@ -220,9 +264,9 @@ struct HTTPResponse {
 		HTTPResponse(status: status, headers: ["Content-Type": "text/plain; charset=utf-8"], body: Data(s.utf8))
 	}
 
-	static func json(_ obj: [String: Any]) -> HTTPResponse {
+	static func json(_ obj: [String: Any], status: Int = 200) -> HTTPResponse {
 		let data = (try? JSONSerialization.data(withJSONObject: obj)) ?? Data("{}".utf8)
-		return HTTPResponse(status: 200, headers: ["Content-Type": "application/json", "Cache-Control": "no-store"], body: data)
+		return HTTPResponse(status: status, headers: ["Content-Type": "application/json", "Cache-Control": "no-store"], body: data)
 	}
 
 	static func mime(for ext: String) -> String {
@@ -245,8 +289,10 @@ struct HTTPResponse {
 		case 206: return "Partial Content"
 		case 403: return "Forbidden"
 		case 404: return "Not Found"
+		case 400: return "Bad Request"
 		case 409: return "Conflict"
 		case 416: return "Range Not Satisfiable"
+		case 502: return "Bad Gateway"
 		default: return status >= 500 ? "Internal Server Error" : "Status"
 		}
 	}

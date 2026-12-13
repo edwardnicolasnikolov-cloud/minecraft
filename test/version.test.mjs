@@ -101,3 +101,17 @@ test('inheritsFrom (Fabric/OptiFine-style profile) merges onto the vanilla JSON'
 	assert.ok(p.classpath.endsWith('/files/cp_minecraft-1.8.9.jar'));
 	assert.ok(p.classpath.indexOf('fabric-loader') < p.classpath.indexOf('netty'));
 });
+
+test('manifest-only support tiers', async () => {
+	const { tierFor } = await import('../js/api.js');
+	const t = (id, type, releaseTime) => tierFor({ id, type, releaseTime });
+	assert.equal(t('1.2.5', 'release', '2012-03-29T22:00:00+00:00'), 'best');
+	assert.equal(t('1.5.2', 'release', '2013-04-25T15:45:00+00:00'), 'best'); // released after the first 1.6 snapshot
+	assert.equal(t('1.6.4', 'release', '2013-09-19T15:52:37+00:00'), 'try');
+	assert.equal(t('1.12.2', 'release', '2017-09-18T08:39:46+00:00'), 'try');
+	assert.equal(t('1.13', 'release', '2018-07-18T15:11:46+00:00'), 'no');
+	assert.equal(t('26.4', 'release', '2026-11-18T10:00:00+00:00'), 'no');
+	assert.equal(t('13w16a', 'snapshot', '2013-04-18T00:00:00+00:00'), 'try');
+	assert.equal(t('17w43a', 'snapshot', '2017-10-25T14:36:51+00:00'), 'no');
+	assert.equal(t('b1.7.3', 'old_beta', '2011-07-07T22:00:00+00:00'), 'best');
+});

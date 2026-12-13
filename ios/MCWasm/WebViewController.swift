@@ -40,6 +40,9 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKUIDel
 	override func viewDidLoad() {
 		super.viewDidLoad()
 		restoreFolder()
+		server.onUseManaged = { [weak self] in
+			DispatchQueue.main.async { self?.forgetFolder() }
+		}
 		server.ensureRunning()
 		NotificationCenter.default.addObserver(self, selector: #selector(becameActive), name: UIApplication.didBecomeActiveNotification, object: nil)
 		// Give the listener a moment to bind on first launch.
@@ -92,6 +95,12 @@ final class WebViewController: UIViewController, WKScriptMessageHandler, WKUIDel
 		_ = url.startAccessingSecurityScopedResource() // held for the app's lifetime
 		scopedFolder = url
 		server.userRoot = url
+	}
+
+	private func forgetFolder() {
+		scopedFolder?.stopAccessingSecurityScopedResource()
+		scopedFolder = nil
+		UserDefaults.standard.removeObject(forKey: Self.bookmarkKey)
 	}
 
 	private func restoreFolder() {

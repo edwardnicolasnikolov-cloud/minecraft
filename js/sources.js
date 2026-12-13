@@ -93,12 +93,12 @@ export async function loadHandle() {
 	}
 }
 
-// Inside the iOS app: the Swift side holds the picked folder (security-scoped) and serves it
-// read-only at /user/<path> on the same loopback origin.
+// Game files served by the launcher backend (server.mjs on desktop, LocalServer.swift in the iOS app)
+// at /user/<path>: the launcher's own game folder, or on iOS an imported folder.
 export const isNativeApp = Boolean(window.webkit?.messageHandlers?.native);
 
-export class NativeSource {
-	constructor(name) { this.name = name; }
+export class ServerSource {
+	constructor(name = 'App storage') { this.name = name; }
 	async get(relPath) {
 		const r = await fetch('/user/' + relPath.split('/').map(encodeURIComponent).join('/'));
 		if (!r.ok) return null;
@@ -110,13 +110,17 @@ export class NativeSource {
 	}
 }
 
-export async function nativeFolderStatus() {
+export async function serverFolderStatus() {
 	try {
 		const r = await fetch('/user-list/status');
-		return r.ok ? await r.json() : { name: null };
+		return r.ok ? await r.json() : null;
 	} catch {
-		return { name: null };
+		return null;
 	}
+}
+
+export async function useManagedFolder() {
+	await fetch('/user-list/use-managed', { method: 'POST' }).catch(() => {});
 }
 
 export function nativePickFolder() {

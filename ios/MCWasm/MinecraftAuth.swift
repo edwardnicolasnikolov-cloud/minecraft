@@ -8,25 +8,62 @@ actor MinecraftAuth {
 	private struct Pending { let deviceCode: String; let expires: Date }
 	private var sessions: [String: Pending] = [:]
 
+	private static let clientIDKey = "mcwasm.clientId"
+
+	/// Settings value (set in the launcher, no rebuild needed) wins over the build-time Info.plist value.
 	private var clientID: String {
+		if let saved = UserDefaults.standard.string(forKey: Self.clientIDKey), !saved.isEmpty { return saved }
 		let v = (Bundle.main.object(forInfoDictionaryKey: "MCWASMClientID") as? String ?? "").trimmingCharacters(in: .whitespaces)
 		return v.hasPrefix("$(") ? "" : v
 	}
 
 	func handle(path: String, method: String, body: Data) async -> [String: Any] {
-		if path == "/auth/status" { return ["available": !clientID.isEmpty] }
-		guard !clientID.isEmpty else { return ["error": "Sign-in is off: this build has no Azure app ID (MCWASMClientID)."] }
+		let json = ((try? JSONSerialization.jsonObject(with: body)) as? [String: Any]) ?? [:]
+		switch (path, method) {
+		case ("/auth/status", _):
+			return ["available": !clientID.isEmpty, "clientIdSet": !clientID.isEmpty]
+		case ("/auth/config", "POST"):
+			let id = (json["clientId"] as? String ?? "").trimmingCharacters(in: .whitespaces)
+			if !id.isEmpty && id.range(of: "^[0-9a-fA-F-]{36}$", options: .regularExpression) == nil {
+				return ["error": "That does not look like an Azure Application (client) ID (a GUID)."]
+			}
+			UserDefaults.standard.set(id, forKey: Self.clientIDKey)
+			return ["ok": true, "available": !clientID.isEmpty]
+		case ("/auth/signout", "POST"):
+			AccountStore.clear()
+			return ["ok": true]
+		default: break
+		}
+		guard !clientID.isEmpty else { return ["error": "Sign-in needs an Azure app ID: add it in Settings."] }
 		do {
 			switch (path, method) {
 			case ("/auth/device/start", "POST"): return try await start()
-			case ("/auth/device/poll", "POST"):
-				let sid = ((try? JSONSerialization.jsonObject(with: body)) as? [String: Any])?["sid"] as? String ?? ""
-				return try await poll(sid: sid)
+			case ("/auth/device/poll", "POST"): return try await poll(sid: json["sid"] as? String ?? "")
+			case ("/auth/refresh", "POST"): return try await refresh()
 			default: return ["error": "unknown auth route"]
 			}
 		} catch {
 			return ["error": error.localizedDescription]
 		}
+	}
+
+	private func refresh() async throws -> [String: Any] {
+		guard let refreshToken = AccountStore.load()?["refreshToken"] as? String else { return ["error": "Not signed in"] }
+		let (_, t) = try await postForm("https://login.microsoftonline.com/consumers/oauth2/v2.0/token", [
+			"grant_type": "refresh_token", "client_id": clientID, "refresh_token": refreshToken, "scope": "XboxLive.signin offline_access"
+		])
+		if let err = t["error"] as? String { return ["error": t["error_description"] as? String ?? err] }
+		guard let msToken = t["access_token"] as? String else { return ["error": "No Microsoft access token"] }
+		return try await completeLogin(msToken: msToken, refreshToken: t["refresh_token"] as? String ?? refreshToken)
+	}
+
+	/// Minecraft login + persist to the Keychain; returns what the web launcher sees.
+	private func completeLogin(msToken: String, refreshToken: String?) async throws -> [String: Any] {
+		var acct = try await minecraftLogin(msToken)
+		if acct["error"] != nil { return acct }
+		acct["refreshToken"] = refreshToken ?? NSNull()
+		AccountStore.save(acct)
+		return AccountStore.publicAccount()
 	}
 
 	private func start() async throws -> [String: Any] {
@@ -60,7 +97,7 @@ actor MinecraftAuth {
 		}
 		sessions[sid] = nil
 		guard let msToken = t["access_token"] as? String else { return ["error": "No Microsoft access token"] }
-		return try await minecraftLogin(msToken)
+		return try await completeLogin(msToken: msToken, refreshToken: t["refresh_token"] as? String)
 	}
 
 	private func minecraftLogin(_ msToken: String) async throws -> [String: Any] {
@@ -77,13 +114,17 @@ actor MinecraftAuth {
 			"RelyingParty": "rp://api.minecraftservices.com/", "TokenType": "JWT"
 		])
 		guard s2 == 200, let xstsToken = xsts["Token"] as? String else {
-			return ["error": "XSTS failed (\(s2), XErr \(xsts["XErr"] ?? "?"))"]
+			let xerr = (xsts["XErr"] as? NSNumber)?.int64Value ?? 0
+			if xerr == 2148916233 { return ["error": "This Microsoft account has no Xbox profile yet: sign in once at xbox.com."] }
+			if xerr == 2148916238 { return ["error": "Child account: an adult must add it to a Microsoft family."] }
+			return ["error": "XSTS failed (\(s2), XErr \(xerr))"]
 		}
 
 		let (s3, mc) = try await postJSON("https://api.minecraftservices.com/authentication/login_with_xbox",
 		                                  ["identityToken": "XBL3.0 x=\(uhs);\(xstsToken)"])
 		if s3 == 403 { return ["error": "Minecraft services refused this Azure app (403). New apps must be approved by Mojang: https://aka.ms/mce-reviewappid"] }
 		guard s3 == 200, let mcToken = mc["access_token"] as? String else { return ["error": "Minecraft login failed (\(s3))"] }
+		let expiresAt = Date().timeIntervalSince1970 * 1000 + ((mc["expires_in"] as? NSNumber)?.doubleValue ?? 86400) * 1000
 
 		let (_, ent) = try await getJSON("https://api.minecraftservices.com/entitlements/mcstore", token: mcToken)
 		let items = ent["items"] as? [[String: Any]] ?? []
@@ -94,9 +135,9 @@ actor MinecraftAuth {
 
 		let (s4, prof) = try await getJSON("https://api.minecraftservices.com/minecraft/profile", token: mcToken)
 		guard s4 == 200, let id = prof["id"] as? String, let name = prof["name"] as? String else {
-			return ["ownsJava": ownsJava, "name": NSNull(), "uuid": NSNull(), "accessToken": mcToken, "note": "Account has no Java Edition profile"]
+			return ["ownsJava": ownsJava, "name": NSNull(), "uuid": NSNull(), "accessToken": mcToken, "expiresAt": expiresAt]
 		}
-		return ["ownsJava": ownsJava, "name": name, "uuid": dashed(id), "accessToken": mcToken]
+		return ["ownsJava": ownsJava, "name": name, "uuid": dashed(id), "accessToken": mcToken, "expiresAt": expiresAt]
 	}
 
 	// MARK: helpers

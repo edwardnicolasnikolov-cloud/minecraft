@@ -1,224 +1,434 @@
-import { loadVersion, buildPlan } from './version.js';
-import { HandleSource, FileListSource, NativeSource, isNativeApp, nativeFolderStatus, nativePickFolder, saveHandle, loadHandle } from './sources.js';
-import { putFile, importAssets } from './vfs.js';
-import { authAvailable, signIn } from './auth.js';
+import { loadVersion } from './version.js';
+import { HandleSource, FileListSource, ServerSource, isNativeApp, serverFolderStatus, useManagedFolder, nativePickFolder, compareVersionIds, saveHandle } from './sources.js';
+import { authStatus, getAccount, signIn, signOut, setClientId, refresh } from './auth.js';
+import { backendAvailable, getManifest, install, tierFor, TIER_LABEL } from './api.js';
+import { runGame, UserError } from './launch.js';
+import { setupTouch, sendKey } from './input.js';
 
 const $ = (id) => document.getElementById(id);
-const state = { source: null, version: null, account: null, launched: false };
 
-function log(msg, level = 'info') {
-	const line = `[${new Date().toLocaleTimeString()}] ${msg}`;
-	$('log').textContent += line + '\n';
-	$('log').scrollTop = $('log').scrollHeight;
-	(level === 'error' ? console.error : console.log)('[mc-wasm]', msg);
+// ---------- persisted settings ----------
+const store = {
+	get(k, d) { try { const v = localStorage.getItem('mcwasm.' + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
+	set(k, v) { try { localStorage.setItem('mcwasm.' + k, JSON.stringify(v)); } catch { /* private mode */ } }
+};
+const settings = {
+	skipSounds: store.get('skipSounds', true),
+	touchMode: store.get('touchMode', 'auto'),
+	sens: store.get('sens', 1.6),
+	force: store.get('force', false),
+	legacyDirect: store.get('legacyDirect', false),
+	mainOverride: store.get('mainOverride', ''),
+	offlineName: store.get('offlineName', 'Player'),
+	offlineAck: store.get('offlineAck', false)
+};
+const saveSetting = (k, v) => { settings[k] = v; store.set(k, v); };
+
+const state = {
+	backend: false,
+	account: { signedIn: false },
+	auth: { available: false },
+	manifest: null,
+	installed: new Set(),
+	source: null, // where game files are read from
+	importedName: null, // set when using an imported .minecraft
+	selected: store.get('version', '1.2.5'),
+	filter: 'release',
+	busy: false
+};
+
+// ---------- console capture (Java output from CheerpJ lands here too) ----------
+const logEl = $('log');
+const MAX_LINES = 3000;
+function pushLog(text, isErr) {
+	const line = document.createElement('div');
+	if (isErr) line.className = 'e';
+	line.textContent = text;
+	logEl.appendChild(line);
+	while (logEl.childNodes.length > MAX_LINES) logEl.removeChild(logEl.firstChild);
+	if (!$('sheet-console').hidden) logEl.scrollTop = logEl.scrollHeight;
+}
+const fmt = (a) => (a instanceof Error ? a.stack || a.message : typeof a === 'string' ? a : (() => { try { return JSON.stringify(a).slice(0, 800); } catch { return String(a); } })());
+for (const k of ['log', 'info', 'warn', 'error']) {
+	const orig = console[k].bind(console);
+	console[k] = (...args) => { orig(...args); pushLog(args.map(fmt).join(' '), k === 'error' || k === 'warn'); };
+}
+window.addEventListener('error', (e) => pushLog(`Uncaught: ${e.message}`, true));
+window.addEventListener('unhandledrejection', (e) => pushLog(`Unhandled: ${fmt(e.reason)}`, true));
+const log = (msg, err = false) => (err ? console.error : console.log)(`[launcher] ${msg}`);
+
+// ---------- toast ----------
+let toastTimer;
+function toast(msg, ms = 4500) {
+	const t = $('toast');
+	t.textContent = msg;
+	t.hidden = false;
+	clearTimeout(toastTimer);
+	toastTimer = setTimeout(() => (t.hidden = true), ms);
 }
 
-// ---------- folder ----------
-async function useSource(source) {
-	state.source = source;
-	$('folder-name').textContent = source.name;
-	const versions = await source.listVersions();
-	const sel = $('version');
-	sel.innerHTML = '';
-	if (!versions.length) {
-		sel.innerHTML = '<option>No versions found</option>';
-		sel.disabled = true;
-		log('No versions/<id>/<id>.json found. Is this the .minecraft folder?', 'error');
-		return;
+// ---------- sheets ----------
+function openSheet(name) {
+	document.querySelectorAll('.sheet').forEach((s) => (s.hidden = true));
+	$('scrim').hidden = false;
+	$(`sheet-${name}`).hidden = false;
+	({ versions: renderVersions, account: renderAccount, settings: renderSettings, console: () => (logEl.scrollTop = logEl.scrollHeight) })[name]?.();
+}
+function closeSheets() {
+	document.querySelectorAll('.sheet').forEach((s) => (s.hidden = true));
+	$('scrim').hidden = true;
+}
+document.addEventListener('click', (e) => {
+	const opener = e.target.closest('[data-sheet]');
+	if (opener) { e.preventDefault(); openSheet(opener.dataset.sheet); }
+});
+$('scrim').onclick = closeSheets;
+document.querySelectorAll('.grab').forEach((g) => (g.onclick = closeSheets));
+document.querySelectorAll('.sheet').forEach((sheet) => {
+	const done = document.createElement('button');
+	done.className = 'sheet-done';
+	done.textContent = 'Done';
+	done.onclick = closeSheets;
+	sheet.prepend(done);
+});
+
+// ---------- data ----------
+const manifestEntry = (id) => state.manifest?.versions.find((v) => v.id === id) || null;
+const tierOf = (id) => { const e = manifestEntry(id); return e ? tierFor(e) : 'try'; };
+async function refreshInstalled() {
+	try {
+		state.installed = new Set(state.source ? await state.source.listVersions() : []);
+	} catch (e) {
+		log(`Could not list installed versions: ${e.message}`, true);
 	}
-	for (const v of versions) sel.add(new Option(v, v));
-	sel.disabled = false;
-	sel.value = versions.includes('1.2.5') ? '1.2.5' : versions[0];
-	log(`Found ${versions.length} installed version(s).`);
-	await previewVersion(true);
+}
+async function refreshAccount() {
+	state.account = await getAccount();
+	state.auth = await authStatus();
 }
 
-// iOS app: Swift presents the Files folder picker and calls back here.
-window.__nativeFolderPicked = (name) => useSource(new NativeSource(name));
+// ---------- rendering ----------
+const fmtDate = (t) => { try { return new Date(t).toLocaleDateString(undefined, { year: 'numeric', month: 'short' }); } catch { return ''; } };
+const who = () => (state.account.ownsJava && state.account.name ? `as ${state.account.name}` : settings.offlineAck ? `offline as ${settings.offlineName}` : 'sign in or go offline to play');
 
-$('pick').onclick = async () => {
-	if (isNativeApp) return nativePickFolder();
+function renderTop() {
+	const a = state.account;
+	const online = a.signedIn && a.name;
+	$('chip-name').textContent = online ? a.name : settings.offlineAck ? `${settings.offlineName} · offline` : 'Sign in';
+	$('chip-avatar').textContent = online ? a.name[0].toUpperCase() : settings.offlineAck ? (settings.offlineName[0] || 'P').toUpperCase() : '?';
+}
+
+function renderHero() {
+	const id = state.selected;
+	const e = manifestEntry(id);
+	const tier = tierOf(id);
+	const installed = state.installed.has(id);
+	$('vc-id').textContent = id;
+	$('vc-meta').textContent = e ? fmtDate(e.releaseTime) : installed ? 'installed' : '';
+	document.querySelector('.vc-label').textContent = e ? { release: 'Release', snapshot: 'Snapshot', old_beta: 'Beta', old_alpha: 'Alpha' }[e.type] || e.type : 'Version';
+	const badge = $('vc-badge');
+	badge.textContent = TIER_LABEL[tier];
+	badge.className = `badge ${tier === 'best' ? '' : tier}`;
+
+	const play = $('play');
+	play.classList.toggle('busy', state.busy);
+	play.disabled = state.busy;
+	$('play-label').textContent = state.busy ? 'Working' : installed || !state.backend ? 'Play' : 'Install & Play';
+
+	const st = $('status');
+	st.classList.remove('warn');
+	if (state.busy) st.textContent = '';
+	else if (tier === 'no' && !settings.force) { st.textContent = 'Needs LWJGL 3 / OpenGL 3 in the browser: not possible yet.'; st.classList.add('warn'); }
+	else if (installed) st.textContent = `Installed${state.importedName ? ` in ${state.importedName}` : ''} · ${who()}`;
+	else if (!state.backend) st.textContent = 'Import your .minecraft folder in Settings to play.';
+	else if (!state.account.ownsJava) st.textContent = 'Sign in to download it, or import your .minecraft folder.';
+	else st.textContent = 'Downloads from Mojang, then starts.';
+}
+
+function renderVersions() {
+	const list = $('v-list');
+	const q = $('v-search').value.trim().toLowerCase();
+	document.querySelectorAll('#v-filter button').forEach((b) => b.classList.toggle('on', b.dataset.f === state.filter));
+	let items = [];
+	if (state.filter === 'installed') {
+		items = [...state.installed].sort(compareVersionIds).reverse().map((id) => manifestEntry(id) || { id, type: 'custom' });
+	} else if (state.manifest) {
+		const types = state.filter === 'old' ? ['old_alpha', 'old_beta'] : [state.filter];
+		items = state.manifest.versions.filter((v) => types.includes(v.type));
+	}
+	if (q) items = items.filter((v) => v.id.toLowerCase().includes(q));
+	const shown = items.slice(0, 250);
+	list.replaceChildren(...shown.map((v) => {
+		const li = document.createElement('li');
+		const tier = v.type === 'custom' ? 'try' : tierFor(v);
+		const has = state.installed.has(v.id);
+		li.className = v.id === state.selected ? 'sel' : '';
+		const vid = document.createElement('span');
+		vid.className = 'vid';
+		vid.textContent = v.id;
+		const d = document.createElement('span');
+		d.className = 'vdate';
+		d.textContent = v.releaseTime ? fmtDate(v.releaseTime) : v.type;
+		vid.appendChild(d);
+		const badge = document.createElement('span');
+		badge.className = `badge ${tier === 'best' ? '' : tier}`;
+		badge.textContent = TIER_LABEL[tier];
+		const vs = document.createElement('span');
+		vs.className = `vstate ${has ? '' : 'get'}`;
+		vs.textContent = has ? 'Installed' : state.backend ? 'Get' : '';
+		li.append(vid, badge, vs);
+		li.onclick = () => { state.selected = v.id; store.set('version', v.id); closeSheets(); renderHero(); };
+		return li;
+	}));
+	$('v-note').textContent = !state.manifest && state.filter !== 'installed'
+		? state.backend ? 'Couldn\'t load Mojang\'s version list (offline?). Installed versions still work.' : 'The version list needs the launcher app or local server.'
+		: items.length > shown.length ? `Showing ${shown.length} of ${items.length}. Search to narrow down.` : items.length ? '' : 'Nothing here yet.';
+}
+$('v-search').oninput = renderVersions;
+document.querySelectorAll('#v-filter button').forEach((b) => (b.onclick = () => { state.filter = b.dataset.f; renderVersions(); }));
+
+function renderAccount() {
+	const a = state.account;
+	$('acct-in').hidden = !a.signedIn;
+	$('acct-out').hidden = Boolean(a.signedIn);
+	if (a.signedIn) {
+		$('acct-name').textContent = a.name || 'No Java profile';
+		$('acct-avatar').textContent = (a.name || '?')[0].toUpperCase();
+		const owns = $('acct-owns');
+		owns.textContent = a.ownsJava ? '✓ Owns Minecraft: Java Edition' : '✗ No Java Edition license on this account';
+		owns.className = `owns ${a.ownsJava ? '' : 'no'}`;
+	}
+	$('ms-ready').hidden = !state.auth.available;
+	$('ms-setup').hidden = Boolean(state.auth.available) || !state.backend;
+	$('offline-name').value = settings.offlineName;
+	$('offline-ack').checked = settings.offlineAck;
+}
+
+function renderSettings() {
+	$('files-where').textContent = state.importedName ? `Imported folder: ${state.importedName}` : state.backend ? 'App storage (downloaded by this launcher)' : 'No folder yet';
+	$('use-managed').hidden = !state.importedName || !state.backend;
+	$('skip-sounds').checked = settings.skipSounds;
+	document.querySelectorAll('#touch-mode button').forEach((b) => b.classList.toggle('on', b.dataset.v === settings.touchMode));
+	$('sens').value = settings.sens;
+	$('force').checked = settings.force;
+	$('legacy-direct').checked = settings.legacyDirect;
+	$('main-override').value = settings.mainOverride;
+	$('client-msg').textContent = state.auth.clientIdSet ? 'Saved ✓' : '';
+}
+const renderAll = () => { renderTop(); renderHero(); };
+
+// ---------- account actions ----------
+$('signin').onclick = async () => {
+	$('signin').disabled = true;
+	try {
+		state.account = await signIn({
+			onCode: (c) => {
+				$('devcode').hidden = false;
+				$('code-text').textContent = c.user_code;
+				$('code-uri').textContent = (c.verification_uri || 'https://microsoft.com/link').replace(/^https?:\/\/(www\.)?/, '');
+				$('code-open').onclick = () => window.open(c.verification_uri, '_blank');
+				$('code-copy').onclick = () => navigator.clipboard?.writeText(c.user_code).then(() => toast('Code copied'), () => {});
+			}
+		});
+		log(`Signed in as ${state.account.name || '(no profile)'}; Java Edition ${state.account.ownsJava ? 'owned' : 'NOT owned'}.`);
+		toast(state.account.ownsJava ? `Signed in as ${state.account.name}` : 'Signed in, but this account does not own Java Edition.');
+	} catch (e) {
+		log(`Sign-in: ${e.message}`, true);
+		toast(e.message, 8000);
+	}
+	$('devcode').hidden = true;
+	$('signin').disabled = false;
+	renderAccount();
+	renderAll();
+};
+$('signout').onclick = async () => { await signOut(); await refreshAccount(); renderAccount(); renderAll(); };
+$('offline-name').oninput = (e) => { saveSetting('offlineName', e.target.value.trim().replace(/[^A-Za-z0-9_]/g, '').slice(0, 16) || 'Player'); renderAll(); };
+$('offline-ack').onchange = (e) => { saveSetting('offlineAck', e.target.checked); renderAll(); };
+
+// ---------- settings actions ----------
+$('skip-sounds').onchange = (e) => saveSetting('skipSounds', e.target.checked);
+document.querySelectorAll('#touch-mode button').forEach((b) => (b.onclick = () => { saveSetting('touchMode', b.dataset.v); renderSettings(); }));
+$('sens').oninput = (e) => saveSetting('sens', Number(e.target.value));
+$('force').onchange = (e) => { saveSetting('force', e.target.checked); renderHero(); };
+$('legacy-direct').onchange = (e) => saveSetting('legacyDirect', e.target.checked);
+$('main-override').onchange = (e) => saveSetting('mainOverride', e.target.value.trim());
+$('client-save').onclick = async () => {
+	if (!state.backend) return toast('Sign-in needs the launcher app or the local server.');
+	const r = await setClientId($('client-id').value.trim());
+	if (r.error) { $('client-msg').textContent = r.error; return; }
+	$('client-id').value = '';
+	await refreshAccount();
+	renderSettings();
+	toast(state.auth.available ? 'Sign-in enabled. Open Account to sign in.' : 'Client ID cleared.');
+};
+
+$('import').onclick = async () => {
+	if (isNativeApp) return nativePickFolder(); // Swift shows the Files picker, then calls __nativeFolderPicked
 	if (window.showDirectoryPicker) {
 		try {
 			const h = await showDirectoryPicker({ id: 'mcdir', mode: 'read' });
 			await saveHandle(h);
-			await useSource(new HandleSource(h));
-		} catch (e) {
-			if (e.name !== 'AbortError') log(e.message, 'error');
-		}
+			await useImported(new HandleSource(h));
+		} catch (e) { if (e.name !== 'AbortError') toast(e.message); }
 	} else {
 		$('picker-fallback').click();
 	}
 };
-$('picker-fallback').onchange = (e) => e.target.files.length && useSource(new FileListSource(e.target.files));
-
-(async () => {
-	if (isNativeApp) {
-		document.body.classList.add('native');
-		$('folder-hint').innerHTML = 'Copy your PC\'s <code>.minecraft</code> folder to your device (Files app → On My iPhone/iPad → mc-wasm, or iCloud Drive with "Keep Downloaded"), then choose it here.';
-		const s = await nativeFolderStatus();
-		if (s.name) {
-			$('reuse').hidden = false;
-			$('reuse').textContent = `Use last folder (${s.name})`;
-			$('reuse').onclick = () => useSource(new NativeSource(s.name));
-		}
-		return;
+$('picker-fallback').onchange = (e) => e.target.files.length && useImported(new FileListSource(e.target.files));
+window.__nativeFolderPicked = async (name) => { state.importedName = name; state.source = new ServerSource(name); await afterSourceChange(); };
+async function useImported(source) {
+	state.source = source;
+	state.importedName = source.name;
+	await afterSourceChange();
+}
+$('use-managed').onclick = async () => {
+	await useManagedFolder();
+	state.source = new ServerSource();
+	state.importedName = null;
+	await afterSourceChange();
+};
+async function afterSourceChange() {
+	await refreshInstalled();
+	if (!state.installed.has(state.selected) && state.installed.size) {
+		state.selected = state.installed.has('1.2.5') ? '1.2.5' : [...state.installed].sort(compareVersionIds).at(-1);
+		store.set('version', state.selected);
 	}
-	const h = window.showDirectoryPicker ? await loadHandle() : null;
-	if (!h) return;
-	$('reuse').hidden = false;
-	$('reuse').textContent = `Use last folder (${h.name})`;
-	$('reuse').onclick = async () => {
-		if ((await h.requestPermission({ mode: 'read' })) === 'granted') useSource(new HandleSource(h));
-	};
-})();
-
-// ---------- version ----------
-async function readVersionJson(id) {
-	const f = await state.source.get(`versions/${id}/${id}.json`);
-	if (!f) throw new Error(`versions/${id}/${id}.json is missing (inheritsFrom a version that is not installed?)`);
-	return JSON.parse(await f.text());
+	log(`Game files: ${state.importedName || 'app storage'} (${state.installed.size} version${state.installed.size === 1 ? '' : 's'})`);
+	toast(`${state.installed.size} installed version${state.installed.size === 1 ? '' : 's'} found`);
+	renderSettings();
+	renderAll();
 }
 
-function currentPlan(extra = {}) {
-	const a = state.account;
-	return buildPlan(state.version, {
-		username: a?.name || $('username').value.trim() || 'Player',
-		uuid: a?.uuid,
-		accessToken: a?.accessToken || '-',
-		userType: a ? 'msa' : 'legacy',
-		legacyDirect: $('legacy-direct').checked ? true : undefined,
-		...extra
+// ---------- play ----------
+const showInstall = (on) => ($('install').hidden = !on);
+function renderInstall(p) {
+	const pct = p.total ? Math.round((p.done / p.total) * 100) : 0;
+	$('install-fill').style.width = `${pct}%`;
+	const mb = (n) => (n / 1048576).toFixed(1);
+	$('install-text').textContent = p.phase === 'files' ? `Downloading ${p.done}/${p.total} files · ${mb(p.bytes || 0)} of ${mb(p.totalBytes || 0)} MB` : `${p.phase || 'Preparing'}…`;
+}
+
+async function credentials() {
+	let a = state.account;
+	if (a.signedIn && a.ownsJava && a.name) {
+		if (a.expiresAt && a.expiresAt < Date.now() + 60_000) {
+			const r = await refresh();
+			if (!r.error) state.account = a = r;
+			else log(`Token refresh failed: ${r.error}`, true);
+		}
+		return { username: a.name, uuid: a.uuid, accessToken: a.accessToken, userType: 'msa' };
+	}
+	if (settings.offlineAck) return { username: settings.offlineName };
+	openSheet('account');
+	throw new UserError('Sign in, or confirm ownership under Offline singleplayer, to play.');
+}
+
+$('play').onclick = async () => {
+	if (state.busy) return;
+	const id = state.selected;
+	if (tierOf(id) === 'no' && !settings.force) {
+		return toast(`${id} can't run in the browser yet (it needs LWJGL 3 / OpenGL 3). Pick a version marked "Best bet".`, 7000);
+	}
+	state.busy = true;
+	renderHero();
+	try {
+		if (!state.installed.has(id)) {
+			if (!state.backend) throw new UserError('Import a .minecraft folder that contains this version (Settings › Game files).');
+			if (state.importedName) throw new UserError(`${id} isn't in your imported folder. Switch to app storage in Settings to download it.`);
+			if (!state.account.ownsJava) {
+				openSheet('account');
+				throw new UserError('Downloading the game needs a Microsoft account that owns Java Edition.');
+			}
+			showInstall(true);
+			log(`Installing ${id} from Mojang…`);
+			await install(id, { skipSounds: settings.skipSounds, onProgress: renderInstall });
+			log(`${id} installed.`);
+			await refreshInstalled();
+		}
+		const creds = await credentials();
+		const version = await loadVersion(id, async (vid) => {
+			const f = await state.source.get(`versions/${vid}/${vid}.json`);
+			if (!f) throw new UserError(`versions/${vid}/${vid}.json is missing`);
+			return JSON.parse(await f.text());
+		});
+		await enterGame(version, creds);
+	} catch (e) {
+		if (!(e instanceof UserError)) log(e.stack || e.message, true);
+		toast(e.message, 7000);
+		if (gameStarted) { $('boot').hidden = false; $('boot-text').textContent = `Couldn't start: ${e.message}`; }
+		else exitGameView();
+	} finally {
+		state.busy = false;
+		showInstall(false);
+		renderHero();
+	}
+};
+
+// ---------- game view ----------
+const touchWanted = () => (settings.touchMode === 'on' ? true : settings.touchMode === 'off' ? false : matchMedia('(pointer: coarse)').matches);
+
+let gameStarted = false;
+async function enterGame(version, creds) {
+	closeSheets();
+	document.body.classList.add('in-game');
+	$('launcher').hidden = true;
+	$('game').hidden = false;
+	$('boot').hidden = false;
+	const setStatus = (t) => ($('boot-text').textContent = t);
+	const { exit } = await runGame({
+		version, source: state.source, creds, display: $('display'), log, setStatus,
+		onInit: () => (gameStarted = true),
+		opts: { skipSounds: settings.skipSounds, force: settings.force, legacyDirect: settings.legacyDirect, mainOverride: settings.mainOverride }
+	});
+	gameStarted = true;
+	setTimeout(() => ($('boot').hidden = true), 2500);
+	if (touchWanted()) startTouch();
+	exit.then((code) => {
+		log(`Minecraft exited (code ${code}).`, code !== 0);
+		$('boot').hidden = false;
+		$('boot-text').textContent = `Game closed (code ${code}). Tap ❚❚ → Quit to launcher.`;
 	});
 }
-
-async function previewVersion(resetDefaults = true) {
-	const id = $('version').value;
-	try {
-		state.version = await loadVersion(id, readVersionJson);
-		if (resetDefaults === true) $('legacy-direct').checked = state.version.assets === 'pre-1.6';
-		const plan = currentPlan();
-		let missing = 0;
-		for (const c of plan.copies) if (!(await state.source.get(c.source))) missing++;
-		const box = $('plan');
-		box.hidden = false;
-		box.className = `plan ${plan.tier}`;
-		box.innerHTML = `<span class="tier">${plan.tier}</span> · Java ${plan.javaMajor} (CheerpJ runtime ${plan.cheerpjVersion}) · LWJGL ${plan.lwjgl ?? '?'} · ${plan.copies.length} jars${
-			missing ? ` · <b style="color:var(--bad)">${missing} missing: run this version once in the official launcher</b>` : ''
-		}<ul>${plan.warnings.map((w) => `<li>${w}</li>`).join('')}</ul>`;
-		state.missing = missing;
-	} catch (e) {
-		log(e.message, 'error');
-		state.version = null;
-	}
-	updateLaunchable();
+function startTouch() {
+	const t = $('touch');
+	if (!t.dataset.ready) { t.dataset.ready = '1'; setupTouch({ displayEl: $('display'), root: t, getSensitivity: () => settings.sens, log }); }
+	t.hidden = false;
 }
-$('version').onchange = () => previewVersion(true);
-$('legacy-direct').onchange = () => previewVersion(false);
+function exitGameView() {
+	if (gameStarted) return; // CheerpJ is running; leaving needs a reload
+	document.body.classList.remove('in-game');
+	$('game').hidden = true;
+	$('launcher').hidden = false;
+}
 
-// ---------- account ----------
+$('g-menu').onclick = () => ($('gmenu').hidden = !$('gmenu').hidden);
+$('gm-esc').onclick = () => { $('gmenu').hidden = true; sendKey('Escape', true); setTimeout(() => sendKey('Escape', false), 60); };
+$('gm-touch').onclick = () => { $('gmenu').hidden = true; if ($('touch').hidden) startTouch(); else $('touch').hidden = true; };
+$('gm-console').onclick = () => { $('gmenu').hidden = true; openSheet('console'); };
+$('gm-quit').onclick = () => location.reload(); // CheerpJ can only start once per page
+
+$('log-copy').onclick = () => navigator.clipboard?.writeText(logEl.innerText).then(() => toast('Log copied'), () => toast('Copy failed'));
+$('log-clear').onclick = () => logEl.replaceChildren();
+
+// ---------- boot ----------
 (async () => {
-	const s = await authAvailable();
-	$('ms').hidden = !s.available;
-	$('ms-off').hidden = s.available;
+	log(`mc-wasm launcher · ${isNativeApp ? 'iOS app' : 'browser'}`);
+	state.backend = await backendAvailable();
+	if (state.backend) {
+		const st = await serverFolderStatus();
+		state.importedName = st?.imported ? st.name : null;
+		state.source = new ServerSource(state.importedName || 'App storage');
+		await refreshAccount();
+		await refreshInstalled();
+		renderAll();
+		try {
+			state.manifest = await getManifest();
+			log(`Mojang version list: ${state.manifest.versions.length} versions (latest release ${state.manifest.latest?.release}).`);
+		} catch (e) {
+			log(`Version list unavailable: ${e.message}`, true);
+		}
+	} else {
+		log('No launcher backend (static hosting): import a .minecraft folder to play.');
+	}
+	renderAll();
 })();
-
-$('signin').onclick = async () => {
-	$('signin').disabled = true;
-	try {
-		const acct = await signIn({
-			onCode: (c) => {
-				$('code').hidden = false;
-				$('code').innerHTML = `Open <a href="${c.verification_uri}" target="_blank" rel="noopener">${c.verification_uri}</a> and enter <b>${c.user_code}</b>`;
-			}
-		});
-		$('code').hidden = true;
-		if (!acct.ownsJava) {
-			$('who').textContent = 'Signed in, but this account does not own Minecraft: Java Edition.';
-			log('Ownership check failed: no Java Edition entitlement on this account.', 'error');
-		} else if (!acct.name) {
-			$('who').textContent = 'Signed in, but the account has no Java profile yet. Create one in the official launcher.';
-		} else {
-			state.account = acct;
-			$('who').textContent = `Signed in as ${acct.name} · ownership verified`;
-			$('offline').open = false;
-			log(`Signed in as ${acct.name}.`);
-		}
-	} catch (e) {
-		log(`Sign-in: ${e.message}`, 'error');
-	}
-	$('signin').disabled = false;
-	updateLaunchable();
-};
-$('ack').onchange = updateLaunchable;
-
-function updateLaunchable() {
-	const authed = Boolean(state.account) || $('ack').checked;
-	$('launch').disabled = state.launched || !state.version || !authed || state.missing > 0;
-}
-
-// ---------- launch ----------
-async function runtimeFilesPresent() {
-	const r = await fetch('/lwjgl/libraries/liblwjgl.so', { method: 'HEAD' }).catch(() => null);
-	return r && r.ok;
-}
-
-$('launch').onclick = async () => {
-	let plan = currentPlan();
-	if ($('main-override').value.trim()) plan.mainClass = $('main-override').value.trim();
-	if (plan.tier === 'unsupported' && !$('force').checked) {
-		log(`Not launching ${plan.id}: ${plan.warnings[0]} Tick "Try unsupported versions anyway" to see where it fails.`, 'error');
-		return;
-	}
-	if (typeof cheerpjInit !== 'function') return log('CheerpJ loader did not load (offline, or blocked by an extension).', 'error');
-	if (!(await runtimeFilesPresent())) return log('Runtime files missing. Run: node scripts/setup.mjs', 'error');
-
-	state.launched = true;
-	updateLaunchable();
-	const progress = $('progress');
-	progress.hidden = false;
-
-	try {
-		log(`Starting CheerpJ (Java ${plan.cheerpjVersion} runtime)…`);
-		// cheerpjInit can run only once per page, so it is configured from this version's plan.
-		await cheerpjInit({
-			version: plan.cheerpjVersion,
-			javaProperties: plan.javaProperties,
-			libraries: { 'libGL.so.1': '/app/lwjgl/libraries/libgl4es.so' },
-			enableX11: true
-		});
-		const display = $('display');
-		display.classList.add('on');
-		await cheerpjCreateDisplay(-1, -1, display);
-
-		progress.max = plan.copies.length;
-		let i = 0, cached = 0;
-		for (const c of plan.copies) {
-			const f = await state.source.get(c.source);
-			if ((await putFile(c.target, f)) === 'cached') cached++;
-			progress.value = ++i;
-		}
-		log(`Classpath ready: ${plan.copies.length} jars (${cached} already in browser storage).`);
-
-		if (!plan.legacyDirect && plan.assetIndex) {
-			progress.removeAttribute('value');
-			const res = await importAssets(state.source, plan.assetIndex, {
-				skipSounds: $('skip-sounds').checked,
-				onProgress: (n, total) => { progress.max = total; progress.value = n; }
-			});
-			if (res.missingIndex) log(`Asset index ${plan.assetIndex} not found; the game may lack language files.`, 'error');
-			else log(`Assets: ${res.copied} files${res.missing ? `, ${res.missing} missing` : ''}${res.virtual ? ' (legacy virtual layout)' : ''}.`);
-			if (res.virtualDir) plan = { ...currentPlan({ virtualAssetsDir: res.virtualDir }), mainClass: plan.mainClass };
-		}
-
-		progress.hidden = true;
-		log(`java -cp … ${plan.mainClass} ${plan.gameArgs.map((a) => (a === state.account?.accessToken ? '<token>' : a)).join(' ')}`);
-		const exit = await cheerpjRunMain(plan.mainClass, plan.classpath, ...plan.gameArgs);
-		log(`Java exited with code ${exit}.`, exit === 0 ? 'info' : 'error');
-	} catch (e) {
-		progress.hidden = true;
-		log(`Launch failed: ${e?.message || e}`, 'error');
-	}
-};
-
-log('Ready. Choose your .minecraft folder.');

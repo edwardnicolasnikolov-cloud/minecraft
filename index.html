@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+		<title>mc-wasm · real Minecraft Java client in a browser JVM</title>
+		<!-- Pinned: the LWJGL/gl4es Wasm builds in lwjgl/libraries target CheerpJ 5.0 -->
+		<script src="https://cjrtnc.leaningtech.com/5.0/loader.js"></script>
+		<link rel="stylesheet" href="css/style.css" />
+	</head>
+	<body>
+		<header>
+			<h1>mc-wasm</h1>
+			<p class="sub">Runs the unmodified Minecraft: Java Edition client from <em>your own</em> installation inside CheerpJ, a WebAssembly JVM. Nothing from Mojang is hosted or downloaded here.</p>
+		</header>
+
+		<main>
+			<section id="setup" class="card">
+				<h2>1 · Your .minecraft folder</h2>
+				<p class="hint" id="folder-hint">Windows: <code>%APPDATA%\.minecraft</code> · macOS: <code>~/Library/Application Support/minecraft</code> · Linux: <code>~/.minecraft</code>. Launch the version once in the official launcher first so its files exist.</p>
+				<div class="row">
+					<button id="pick">Choose folder…</button>
+					<button id="reuse" hidden>Use last folder</button>
+					<input id="picker-fallback" type="file" webkitdirectory hidden />
+					<span id="folder-name" class="muted"></span>
+				</div>
+				<div class="row">
+					<label>Version
+						<select id="version" disabled><option>—</option></select>
+					</label>
+				</div>
+				<div id="plan" class="plan" hidden></div>
+			</section>
+
+			<section id="account" class="card">
+				<h2>2 · Account</h2>
+				<div id="ms" hidden>
+					<button id="signin">Sign in with Microsoft</button>
+					<div id="code" class="code" hidden></div>
+				</div>
+				<p id="ms-off" class="hint" hidden>Microsoft sign-in is off. Desktop: start the server with <code>MS_CLIENT_ID</code>. iOS app: build with an Azure app ID (see README).</p>
+				<div id="who" class="muted"></div>
+				<details id="offline">
+					<summary>Offline singleplayer</summary>
+					<label>Name <input id="username" value="Player" maxlength="16" /></label>
+					<label class="check"><input id="ack" type="checkbox" /> I own Minecraft: Java Edition and these files come from my own installation.</label>
+					<p class="hint">Same as the official launcher's offline play: no servers that check accounts.</p>
+				</details>
+			</section>
+
+			<section id="run" class="card">
+				<h2>3 · Launch</h2>
+				<label class="check"><input id="skip-sounds" type="checkbox" checked /> Skip sound assets (no OpenAL in the browser yet)</label>
+				<label class="check"><input id="force" type="checkbox" /> Try unsupported versions anyway (research: see where it fails)</label>
+				<details>
+					<summary>Overrides</summary>
+					<label>Main class <input id="main-override" placeholder="from version JSON" /></label>
+					<label class="check"><input id="legacy-direct" type="checkbox" /> Applet-era entry point (<code>net.minecraft.client.Minecraft</code>)</label>
+				</details>
+				<div class="row">
+					<button id="launch" class="primary" disabled>Launch</button>
+					<progress id="progress" hidden></progress>
+				</div>
+			</section>
+
+			<section id="stage">
+				<div id="display"></div>
+			</section>
+
+			<section class="card">
+				<h2>Log</h2>
+				<pre id="log"></pre>
+				<p class="hint">Java's own output (stack traces, LWJGL errors) goes to the browser DevTools console.</p>
+			</section>
+		</main>
+
+		<footer>
+			Not an official Minecraft product. Not approved by or associated with Mojang or Microsoft. Runtime: CheerpJ (Community licence, personal use), LWJGL 2.9.3, gl4es.
+		</footer>
+
+		<script type="module" src="js/main.js"></script>
+	</body>
+</html>

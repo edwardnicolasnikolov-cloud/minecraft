@@ -1,0 +1,59 @@
+# XcodeGen spec: `xcodegen generate` creates MCWasm.xcodeproj (not committed).
+# scripts/build-ipa.sh and .github/workflows/build-ipa.yml copy the web launcher into ios/web first.
+name: MCWasm
+options:
+  bundleIdPrefix: com.mcwasm
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    CODE_SIGNING_ALLOWED: "NO"
+    CODE_SIGNING_REQUIRED: "NO"
+    CODE_SIGN_IDENTITY: ""
+    MCWASM_CLIENT_ID: ""
+targets:
+  MCWasm:
+    type: application
+    platform: iOS
+    scheme: {}
+    sources:
+      - path: MCWasm
+      - path: web
+        type: folder
+        buildPhase: resources
+    info:
+      path: MCWasm/Info.plist
+      properties:
+        CFBundleDisplayName: mc-wasm
+        CFBundleShortVersionString: "0.1.0"
+        CFBundleVersion: "1"
+        LSRequiresIPhoneOS: true
+        UILaunchScreen: {}
+        UIRequiresFullScreen: true
+        UIStatusBarHidden: true
+        UIViewControllerBasedStatusBarAppearance: false
+        UIApplicationSupportsIndirectInputEvents: true
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+          - UIInterfaceOrientationPortrait
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+        # Makes the app's Documents folder visible in the Files app, so .minecraft can be copied there.
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+        MCWASMClientID: $(MCWASM_CLIENT_ID)
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.mcwasm.app
+        PRODUCT_NAME: MCWasm
+        GENERATE_INFOPLIST_FILE: "NO"
+        ENABLE_BITCODE: "NO"

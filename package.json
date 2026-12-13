@@ -1,0 +1,13 @@
+{
+  "name": "mc-wasm",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Launcher that runs your own, unmodified Minecraft: Java Edition client in the browser on CheerpJ (WebAssembly JVM)",
+  "scripts": {
+    "setup": "node scripts/setup.mjs",
+    "start": "node server.mjs",
+    "test": "node --test test/version.test.mjs"
+  },
+  "engines": { "node": ">=18" }
+}

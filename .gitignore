@@ -1,0 +1,8 @@
+lwjgl/*.jar
+lwjgl/libraries/*.so
+node_modules/
+ios/web/
+ios/build/
+ios/Payload/
+ios/*.xcodeproj/
+*.ipa

@@ -1,0 +1,52 @@
+# Builds an UNSIGNED mc-wasm.ipa on GitHub's macOS runners (free for public repos,
+# included minutes for private ones). Download it from the run's "Artifacts" section.
+name: Build unsigned IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      ms_client_id:
+        description: "Optional: Mojang-approved Azure app ID (enables Microsoft sign-in in the app)"
+        required: false
+        default: ""
+  push:
+    branches: [main]
+    paths: ["ios/**", "js/**", "css/**", "index.html", "lwjgl/**", "scripts/**", ".github/workflows/build-ipa.yml"]
+
+permissions:
+  contents: write   # lets the workflow attach the .ipa to the "latest" release
+
+jobs:
+  ipa:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Unit tests (version-JSON resolver)
+        run: node --test test/version.test.mjs
+
+      - name: Build unsigned IPA
+        env:
+          MCWASM_CLIENT_ID: ${{ github.event.inputs.ms_client_id }}
+        run: bash scripts/build-ipa.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mc-wasm-unsigned-ipa
+          path: mc-wasm-unsigned.ipa
+          if-no-files-found: error
+
+      # A release asset is a plain public download link: open it on the phone and it downloads.
+      - name: Publish to the "latest" release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete latest --yes --cleanup-tag || true
+          gh release create latest mc-wasm-unsigned.ipa \
+            --title "mc-wasm (unsigned IPA)" \
+            --notes "Built from ${GITHUB_SHA}. Unsigned: sign and sideload with AltStore or Sideloadly. Contains no Minecraft files." \
+            --latest

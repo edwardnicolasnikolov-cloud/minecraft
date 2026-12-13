@@ -81,7 +81,7 @@ actor Installer {
 			throw InstallError("Bad manifest entry")
 		}
 		update(["phase": "metadata"])
-		let jsonData = try await fetch(url)
+		let jsonData = try await Installer.fetch(url)
 		if let expected = entry["sha1"] as? String, Installer.sha1(jsonData) != expected { throw InstallError("Version JSON for \(id) failed its checksum") }
 		guard let version = (try? JSONSerialization.jsonObject(with: jsonData)) as? [String: Any] else { throw InstallError("Bad version JSON") }
 
@@ -94,7 +94,7 @@ actor Installer {
 		if let assetIndex = version["assetIndex"] as? [String: Any], (version["assets"] as? String) != "pre-1.6",
 		   let indexId = assetIndex["id"] as? String, let indexURLString = assetIndex["url"] as? String, let indexURL = URL(string: indexURLString) {
 			update(["phase": "asset index"])
-			let indexData = try await fetch(indexURL)
+			let indexData = try await Installer.fetch(indexURL)
 			if let expected = assetIndex["sha1"] as? String, Installer.sha1(indexData) != expected { throw InstallError("Asset index failed its checksum") }
 			try Installer.writeAtomic(indexData, to: root.appendingPathComponent("assets/indexes/\(indexId).json"))
 			let index = (try? JSONSerialization.jsonObject(with: indexData)) as? [String: Any] ?? [:]
